@@ -10,3 +10,4 @@ pytesseract
 pydantic
 pytest
 httpx
+reportlab>=4.2.5,<5
