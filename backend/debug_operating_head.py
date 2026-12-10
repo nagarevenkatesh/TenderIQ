@@ -1,43 +1,19 @@
-
+"""Print operating-head candidates from an arbitrary tender pack."""
+import os
 from app.services.tender_analyzer import analyze_tender_folder
-from app.services.technical_requirement_extractor import (
-    get_evidence_text,
-    PATTERNS
-)
+from app.services.technical_requirement_extractor import extract_all_pump_requirements
 
-TENDER_FOLDER = (
-    r"C:\Users\hp\Downloads\analyzer-tensor-tender-challenge-pack"
-    r"\tender_01"
-)
 
-analysis = analyze_tender_folder(TENDER_FOLDER)
+def main():
+    folder = os.environ.get("TENDERIQ_DOCUMENTS_DIR")
+    if not folder:
+        raise SystemExit("Set TENDERIQ_DOCUMENTS_DIR to an authorized tender folder.")
+    result = extract_all_pump_requirements(analyze_tender_folder(folder))
+    for equipment in result["pump_requirements"]:
+        for item in equipment["requirements"]:
+            if "head" in item["requirement"]:
+                print(equipment.get("pump_id"), item["requirement"], item["value"], item["source"], item["evidence_text"])
 
-for pump in analysis["pumps"]:
 
-    if pump["pump_id"] != "CWP-201":
-        continue
-
-    for reference in pump["source_references"]:
-
-        if reference["source_role"] != "amendment":
-            continue
-
-        evidence = get_evidence_text(reference)
-
-        print("\nACTUAL AMENDMENT EVIDENCE")
-        print("=" * 60)
-        print(repr(evidence))
-
-        print("\nOPERATING HEAD MATCHES")
-        print("=" * 60)
-
-        matches = list(
-            PATTERNS["operating_head"].finditer(evidence)
-        )
-
-        if not matches:
-            print("No operating-head match found.")
-
-        for match in matches:
-            print("Matched text:", repr(match.group(0)))
-            print("Values:", match.groups())
+if __name__ == "__main__":
+    main()

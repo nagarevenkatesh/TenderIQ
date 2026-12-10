@@ -1,33 +1,38 @@
 
+from pathlib import Path
+import os
 from app.services.excel_extractor import extract_excel_data
 
-files = [
-    r"C:\Users\hp\Downloads\analyzer-tensor-tender-challenge-pack\tender_01\AnnexB_RWQ_report.xlsx",
-    r"C:\Users\hp\Downloads\analyzer-tensor-tender-challenge-pack\tender_01\BOQ_Schedule-B.xlsx"
-]
+def main():
+    folder = os.environ.get("TENDERIQ_DOCUMENTS_DIR")
+    if not folder:
+        raise SystemExit("Set TENDERIQ_DOCUMENTS_DIR to an authorized tender folder.")
+    files = sorted(Path(folder).glob("*.xlsx"))
+    for file_path in files:
 
-for file_path in files:
+        print("\n" + "=" * 60)
+        print("Testing:", file_path.name)
+        print("=" * 60)
 
-    print("\n" + "=" * 60)
-    print("Testing:", file_path.split("\\")[-1])
-    print("=" * 60)
+        try:
+            result = extract_excel_data(str(file_path))
 
-    try:
-        result = extract_excel_data(file_path)
+            print("Extraction successful!")
+            print("Filename:", result["filename"])
+            print("Total sheets:", result["total_sheets"])
 
-        print("Extraction successful!")
-        print("Filename:", result["filename"])
-        print("Total sheets:", result["total_sheets"])
-
-        for sheet in result["sheets"]:
-            print("\nSheet name:", sheet["sheet_name"])
-            print("Total rows:", sheet["total_rows"])
-            print("Extracted rows:", len(sheet["rows"]))
+            for sheet in result["sheets"]:
+                print("\nSheet name:", sheet["sheet_name"])
+                print("Total rows:", sheet["total_rows"])
+                print("Extracted rows:", len(sheet["rows"]))
 
             # Display first 5 extracted rows
-            for row in sheet["rows"][:5]:
-                print(row)
+                for row in sheet["rows"][:5]:
+                    print(row)
 
-    except Exception as error:
-        import traceback
-        traceback.print_exc()
+        except Exception as error:
+            print(type(error).__name__, error)
+
+
+if __name__ == "__main__":
+    main()

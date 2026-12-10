@@ -1,38 +1,19 @@
-
+"""Print all discovered pump evidence from TENDERIQ_DOCUMENTS_DIR."""
+import os
 from app.services.tender_analyzer import analyze_tender_folder
 
-TENDER_FOLDER = (
-    r"C:\Users\hp\Downloads\analyzer-tensor-tender-challenge-pack"
-    r"\tender_01"
-)
 
-analysis = analyze_tender_folder(TENDER_FOLDER)
+def main():
+    folder = os.environ.get("TENDERIQ_DOCUMENTS_DIR")
+    if not folder:
+        raise SystemExit("Set TENDERIQ_DOCUMENTS_DIR to an authorized tender folder.")
+    for pump in analyze_tender_folder(folder)["pumps"]:
+        print(f"\nPUMP: {pump['pump_id'] or 'Unidentified'}")
+        for reference in pump["source_references"]:
+            print(reference["filename"], reference["location"], reference["source_text"])
+            for item in reference.get("context", []):
+                print("  ", item["location"], item["text"])
 
-TARGET_PUMPS = [
-    "CWP-201",
-    "DP-401",
-    "RWP-101"
-]
 
-for pump in analysis["pumps"]:
-
-    if pump["pump_id"] not in TARGET_PUMPS:
-        continue
-
-    print("\n" + "=" * 70)
-    print("PUMP:", pump["pump_id"])
-    print("=" * 70)
-
-    for reference in pump["source_references"]:
-
-        print("\nFILE:", reference["filename"])
-        print("ROLE:", reference["source_role"])
-        print("MATCH LINE:", reference["source_text"])
-        print("LOCATION:", reference["location"])
-
-        print("\n--- CAPTURED CONTEXT ---")
-
-        for item in reference.get("context", []):
-            print(item["location"], ":", item["text"])
-
-        print("-" * 70)
+if __name__ == "__main__":
+    main()

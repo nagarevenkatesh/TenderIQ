@@ -64,6 +64,8 @@ function App() {
   const [files, setFiles] = useState([]);
   const [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [reportDownload, setReportDownload] = useState("");
+  const [reportDownloadError, setReportDownloadError] = useState("");
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const [activePage, setActivePage] = useState("Overview");
@@ -375,6 +377,7 @@ function App() {
 
   const summary = result?.summary || {};
   const pumps = result?.pumps || [];
+  const equipment = result?.equipment || [];
   const documents = result?.documents?.processed || [];
   const amendmentRows = useMemo(() => {
     return pumps.flatMap((pump) => (pump.requirements || [])
@@ -499,6 +502,29 @@ function App() {
       );
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function downloadServerReport(format) {
+    if (!analysisId || !["pdf", "excel"].includes(format)) return;
+    setReportDownload(format);
+    setReportDownloadError("");
+    try {
+      const response = await apiFetch(`${API_BASE}/analyses/${encodeURIComponent(analysisId)}/reports/${format}`);
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || `Report download failed (${response.status})`);
+      }
+      const blobUrl = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = `TenderIQ_Report_${analysisId}.${format === "excel" ? "xlsx" : "pdf"}`;
+      link.click();
+      URL.revokeObjectURL(blobUrl);
+    } catch (downloadError) {
+      setReportDownloadError(downloadError.message);
+    } finally {
+      setReportDownload("");
     }
   }
 
@@ -797,6 +823,7 @@ function App() {
                     }).map(item => <article className="condition-item" key={item.id}>
                       <div className="condition-heading"><div><strong>{item.category || "General"}</strong>{item.manually_added && <span className="small-count">Manual</span>}{item.duplicateCount > 0 && <span className="duplicate-badge">{item.duplicateCount} duplicate{item.duplicateCount===1?"":"s"} grouped</span>}</div><span className={item.priority==="critical"?"amended-badge":"review-badge"}>{String(item.priority||"routine").toUpperCase()}</span></div>
                       <p>{item.text}</p>
+                      <div className="condition-source">Obligation: {item.obligation || "unclear"} · Criticality: {item.criticality || item.priority || "low"} · {item.criticality_reason || "Reason unavailable"} · Confidence: {item.criticality_confidence || "unknown"}{item.review_status === "needs_review" && " · Manual review needed"}</div>
                       <div className="condition-source">{(item.sources || (item.source ? [item.source] : [])).map((src,i)=><span key={i}>{src?.filename || "Source unavailable"}{src?.location?.page_number ? ` · Page ${src.location.page_number}` : ""}{src?.location?.sheet_name ? ` · ${src.location.sheet_name}` : ""}{src?.filename && <button className="text-button" onClick={()=>openSourceDocument(result.analysis_id,src.filename,src.location?.page_number)}>Open source</button>}</span>)}</div>
                       <div className="condition-actions">
                         {item.deleted ? <button className="outline-button" onClick={()=>restoreCondition(item.id)}>Restore</button> : <>
@@ -818,11 +845,11 @@ function App() {
                 <>
                   <section className="results-heading">
                     <div>
-                      <div className="eyebrow">ANALYSIS COMPLETE</div>
+                      <div className="eyebrow">{String(result.status || "completed").replaceAll("_", " ").toUpperCase()}</div>
                       <h2>Analysis results</h2>
                       <p>Your uploaded tender pack has been processed.</p>
                     </div>
-                    <span className="completed-pill"><CheckCircle2 size={15} /> Completed</span>
+                    <span className="completed-pill"><CheckCircle2 size={15} /> {String(result.status || "completed").replaceAll("_", " ")}</span>
                   </section>
 
                   <section className="stats-grid">
@@ -832,17 +859,25 @@ function App() {
                     <StatCard label="Need verification" value={summary.pumps_needing_review ?? 0} icon={AlertTriangle} detail="Pumps flagged for review" warning />
                   </section>
 
+                  <section className="content-card" style={{ marginTop: 20, padding: 22 }}>
+                    <div className="card-heading"><div><h3>Detected equipment</h3><p>Equipment is listed when a description or tag has supporting equipment context. Low-confidence and unidentified records need review.</p></div><span className="review-badge">{equipment.length} found</span></div>
+                    {equipment.length ? <div className="pump-table-wrap"><table className="pump-table"><thead><tr><th>Equipment ID</th><th>Type</th><th>Description</th><th>Quantity</th><th>Technical requirements</th><th>Evidence confidence</th><th>Source</th><th>Review</th></tr></thead><tbody>{equipment.map((item, index) => { const source = (item.source_references || [])[0] || {}; return <tr key={`${item.equipment_type}-${item.equipment_id || index}`}><td>{item.equipment_id || "Not supplied"}</td><td>{item.equipment_type || "Other"}</td><td>{item.description || "—"}</td><td>{item.quantity ?? "—"}</td><td>{(item.requirements || []).length ? item.requirements.map((requirement, requirementIndex) => <div key={`${requirement.requirement}-${requirementIndex}`}><strong>{String(requirement.requirement || "Specification").replaceAll("_", " ")}: </strong>{formatValue(requirement.value)}{requirement.is_amended && <span className="amended-badge">Amended</span>}<small>{requirement.source?.filename || "Source unavailable"}{requirement.source?.location?.page_number ? ` · p.${requirement.source.location.page_number}` : requirement.source?.location?.sheet_name ? ` · ${requirement.source.location.sheet_name}, row ${requirement.source.location.row_number}` : ""} · {requirement.review_status || "unverified"}</small></div>) : "None extracted"}</td><td>{item.confidence_score ?? "—"}</td><td>{source.filename || "—"}{source.location?.page_number ? ` · p.${source.location.page_number}` : source.location?.sheet_name ? ` · ${source.location.sheet_name}, row ${source.location.row_number}` : ""}{source.filename && <button className="text-button" onClick={() => openSourceDocument(result.analysis_id, source.filename, source.location?.page_number)}>Open source</button>}</td><td>{item.needs_review ? "Needs review" : "Unverified"}</td></tr>; })}</tbody></table></div> : <div className="empty-table">No equipment was identified in this tender pack.</div>}
+                  </section>
+
 {activePage === "Reports" && (
                     <>
                       <style>{`@media print { body * { visibility: hidden !important; } .report-print-area, .report-print-area * { visibility: visible !important; } .report-print-area { position: absolute !important; left: 0 !important; top: 0 !important; width: 100% !important; padding: 18px !important; background: white !important; color: #111827 !important; } .report-actions, .sidebar, .topbar, .app-footer { display: none !important; } .report-print-area table { width: 100%; border-collapse: collapse; font-size: 9px; } .report-print-area th, .report-print-area td { border: 1px solid #cbd5e1; padding: 5px; text-align: left; vertical-align: top; } .report-print-area h2 { margin-top: 22px; font-size: 15px; page-break-after: avoid; } .report-print-area tr { page-break-inside: avoid; } }`}</style>
                       <section className="content-card" style={{ marginTop: 22, padding: 22 }}>
                         <div className="card-heading report-actions" style={{ marginBottom: 18, alignItems: "center" }}>
-                          <div><h3>Export tender analysis</h3><p>Print this report and choose Save as PDF, or export the register as CSV for Excel.</p></div>
+                          <div><h3>Export tender analysis</h3><p>Download a server-generated PDF or Excel workbook based on this saved analysis, or export the current review register as CSV.</p></div>
                           <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                            <button className="outline-button" onClick={() => downloadServerReport("pdf")} disabled={Boolean(reportDownload)}><FileText size={15} /> {reportDownload === "pdf" ? "Preparing PDF..." : "Download PDF"}</button>
+                            <button className="outline-button" onClick={() => downloadServerReport("excel")} disabled={Boolean(reportDownload)}><FileSpreadsheet size={15} /> {reportDownload === "excel" ? "Preparing Excel..." : "Download Excel"}</button>
                             <button className="outline-button" onClick={exportReportRegister} disabled={!reviewRows.length}><FileSpreadsheet size={15} /> Export Excel-compatible CSV</button>
                             <button className="primary-button" onClick={() => window.print()}><Printer size={15} /> Print / Save PDF</button>
                           </div>
                         </div>
+                        {reportDownloadError && <div className="error-message" style={{ marginBottom: 14 }}><AlertCircle size={16} />{reportDownloadError}</div>}
                         <div className="report-print-area" style={{ padding: 8 }}>
                           <div style={{ borderBottom: "2px solid #1e293b", paddingBottom: 14, marginBottom: 18 }}>
                             <div style={{ fontSize: 11, letterSpacing: ".12em", fontWeight: 800, color: "#64748b" }}>TENDERIQ · ENGINEERING DOCUMENT INTELLIGENCE</div>
@@ -995,10 +1030,10 @@ function App() {
                                   style={{ color: "inherit", fontWeight: 650, textDecoration: "underline", textUnderlineOffset: 3, overflowWrap: "anywhere" }}
                                   onClick={(e) => e.stopPropagation()}
                                 >{doc.filename}</a>
-                                <span>{doc.file_type || "Document"} · {doc.extracted_lines ?? 0} extracted lines</span>
+                                <span>{doc.file_type || "Document"} · {doc.extracted_lines ?? 0} extracted lines · OCR {doc.ocr_status || "not needed"}{doc.ocr_pages_processed ? ` · ${doc.ocr_pages_processed} pages OCR'd` : ""}{doc.ocr_pages_failed ? ` · ${doc.ocr_pages_failed} OCR failures` : ""}{doc.pages_requiring_review?.length ? ` · review pages ${doc.pages_requiring_review.join(", ")}` : ""}</span>
                               </div>
-                              <span className={`document-status ${doc.status === "processed" ? "success" : "failed"}`}>
-                                {doc.status === "processed" ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
+                              <span className={`document-status ${doc.status === "completed" ? "success" : "failed"}`}>
+                                {doc.status === "completed" ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
                                 {doc.status || "Processed"}
                               </span>
                             </div>
@@ -1070,7 +1105,8 @@ function App() {
                     <div className="document-row" key={`${doc.filename}-${i}`}>
                       <div className="document-icon"><FileText size={18} /></div>
                       <div className="document-info"><a href={buildSourceUrl(result.analysis_id, doc.filename)} target="_blank" rel="noreferrer" style={{ color: "inherit", fontWeight: 650, textDecoration: "underline", textUnderlineOffset: 3, overflowWrap: "anywhere" }}>{doc.filename}</a><span>{doc.file_type} · {doc.extracted_lines ?? 0} extracted lines · {doc.pump_matches ?? 0} pump matches</span></div>
-                      <span className="document-status success"><CheckCircle2 size={14} /> {doc.status}</span>
+                      <span className={`document-status ${doc.status === "completed" ? "success" : "failed"}`}>{doc.status === "completed" ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />} {doc.status}</span>
+                      <div className="document-info"><span>OCR: {doc.ocr_status || "not needed"} · processed {doc.ocr_pages_processed || 0} page(s) · failed {doc.ocr_pages_failed || 0}{doc.pages_requiring_review?.length ? ` · review page(s) ${doc.pages_requiring_review.join(", ")}` : ""}</span>{doc.ocr_error && <span>{doc.ocr_error}</span>}</div>
                     </div>
                   ))}
                   {(result.documents?.failed || []).length > 0 && <div className="failed-list"><strong>Failed documents</strong>{result.documents.failed.map((doc, i) => <p key={i}>{doc.filename || doc.name || "Unknown file"}: {doc.error || doc.message || "Processing failed"}</p>)}</div>}

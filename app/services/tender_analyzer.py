@@ -15,10 +15,7 @@ SUPPORTED_EXTENSIONS = {
     ".pdf", ".xlsx", ".png", ".jpg", ".jpeg"
 }
 
-PUMP_ID_REGEX = re.compile(
-    r"\b(?:RWP|CWP|BWP|DP|SDP|FFP)[-\s]?\d{3}\b",
-    re.IGNORECASE,
-)
+PUMP_ID_REGEX = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z]{1,8}[-/][A-Z0-9]{1,8}(?:[-/][A-Z0-9]{1,8})?|[A-Z]{1,6}\d{1,5}|\d{1,4}-[A-Z]{1,5}-\d{1,5})(?![A-Za-z0-9])", re.IGNORECASE)
 
 DATA_SHEET_HEADING_REGEX = re.compile(
     r"\bDATA\s*SHEET\s*(?:NO\.?\s*)?(DS[-\s]?\d{2})\b",
@@ -30,10 +27,6 @@ DS_CODE_REGEX = re.compile(
     re.IGNORECASE,
 )
 
-PUMP_CANONICAL_REGEX = re.compile(
-    r"\b(RWP|CWP|BWP|DP|SDP|FFP)[-\s]?(\d{3})\b",
-    re.IGNORECASE,
-)
 
 ROW_NUMBER_REGEX = re.compile(r"^\s*(\d{1,2})\s*$")
 
@@ -44,12 +37,7 @@ ROW_NUMBER_REGEX = re.compile(r"^\s*(\d{1,2})\s*$")
 
 def canonical_pump_id(value: str) -> str:
 
-    match = PUMP_CANONICAL_REGEX.search(value or "")
-
-    if not match:
-        return (value or "").upper().replace(" ", "-")
-
-    return f"{match.group(1).upper()}-{match.group(2)}"
+    return (value or "").strip().upper().replace("/", "-").replace(" ", "-")
 
 
 # ---------------------------------------------------------
@@ -67,7 +55,7 @@ def get_source_role(filename: str) -> str:
     ):
         return "amendment"
 
-    if "annex f" in name:
+    if any(term in name for term in ("reference only", "as-built", "as built", "existing asset register")):
         return "reference_only"
 
     return "tender_source"
@@ -297,8 +285,8 @@ def find_data_sheet_sections(source_lines: list) -> list:
         )
 
         pump_ids = sorted({
-            canonical_pump_id(match.group(0))
-            for match in PUMP_ID_REGEX.finditer(section_text)
+            canonical_pump_id(item["pump_id"])
+            for item in identify_pumps(section_text) if item.get("pump_id")
         })
 
         sections.append({

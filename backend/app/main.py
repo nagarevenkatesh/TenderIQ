@@ -29,6 +29,7 @@ from app.services.technical_requirement_extractor import (
     extract_all_pump_requirements,
 )
 from app.services.document_processor import process_document
+from app.services.clause_classifier import classify_clause
 
 from app.services.report_generator import (
     build_report_data,
@@ -366,8 +367,6 @@ NON_TECHNICAL_CATEGORIES = {
     "Payment & contract terms": re.compile(r"\b(payment|payment terms|advance|retention|invoice|warranty|guarantee|defect liability|taxes|GST|arbitration|jurisdiction|contract period)\b", re.I),
     "Site & delivery conditions": re.compile(r"\b(site visit|site condition|delivery|transportation|installation|commissioning|inspection|packing|forwarding|freight|insurance|consignee)\b", re.I),
 }
-CRITICAL_CONDITION = re.compile(r"\b(mandatory|shall|must|required|disqualif|rejected|non.?responsive|EMD|earnest money|deadline|last date|eligib|qualification|penalt|forfeit)\b", re.I)
-
 def extract_non_technical_requirements(folder_path: str, processed_extractions: dict | None = None) -> list[dict]:
     """Extract categorized source clauses, reusing extraction results from pump analysis.
 
@@ -380,7 +379,7 @@ def extract_non_technical_requirements(folder_path: str, processed_extractions: 
     for file_path in sorted(folder.iterdir()):
         if not file_path.is_file() or file_path.suffix.lower() not in SUPPORTED_TENDER_EXTENSIONS:
             continue
-        if "annex f" in file_path.name.lower():
+        if any(term in file_path.name.lower() for term in ("reference only", "as-built", "as built", "existing asset register")):
             continue
         try:
             extraction = processed_extractions.get(file_path.name)
@@ -415,7 +414,7 @@ def extract_non_technical_requirements(folder_path: str, processed_extractions: 
                     if line.strip():
                         lines.append((line.strip(), {"image_line_number": line_no}, True))
 
-            source_role = "amendment" if re.search(r"corrigendum|addendum|amendment", file_path.name, re.I) else "tender_source"
+            source_role = "amendment" if re.search(r"corrigendum|addendum|amendment", file_path.name, re.I) else "reference_only" if re.search(r"reference|as-built|as built|baseline", file_path.name, re.I) else "tender_source"
             for line, location, ocr_used in lines:
                 categories = [name for name, pattern in NON_TECHNICAL_CATEGORIES.items() if pattern.search(line)]
                 if not categories:
@@ -425,12 +424,28 @@ def extract_non_technical_requirements(folder_path: str, processed_extractions: 
                 if key in seen:
                     continue
                 seen.add(key)
+                classification = classify_clause(line, categories[0])
+                condition_confidence = 0.35 + 0.2 + 0.15 * bool(location) + 0.1 * (not ocr_used)
                 extracted.append({
                     "category": categories[0],
+                    "requirement_type": categories[0],
                     "text": line,
-                    "priority": "critical" if CRITICAL_CONDITION.search(line) else "routine",
+                    "original_text": line,
+                    "obligation": classification["obligation"],
+                    "mandatory": classification["obligation"] == "mandatory",
+                    "criticality": classification["criticality"],
+                    "criticality_reason": classification["reason"],
+                    "criticality_confidence": classification["confidence"],
+                    "criticality_confidence_score": classification["confidence_score"],
+                    "priority": "critical" if classification["criticality"] == "critical" else "important" if classification["criticality"] in {"high", "medium"} else "routine",
                     "source": {"filename": file_path.name, "location": location, "document_role": source_role, "ocr_used": ocr_used},
+                    "confidence": "low" if ocr_used else "medium",
+                    "confidence_score": round(max(0.0, condition_confidence - (0.15 if ocr_used else 0.0)), 2),
+                    "confidence_method": "category_and_source_evidence_score_not_probability",
+                    "extraction_method": "ocr_keyword_match" if ocr_used else "text_keyword_match",
+                    "validation_status": "unverified",
                     "verification_status": "pending",
+                    "review_status": "needs_review" if classification["needs_review"] or ocr_used else "unverified",
                 })
         except Exception as exc:
             logger.warning("Non-technical extraction skipped %s: %s", file_path.name, exc)
@@ -587,23 +602,34 @@ async def analyze_tender(files: list[UploadFile] = File(...), user: dict = Depen
 
         tender_analysis = analyze_tender_folder(str(tender_folder))
         technical_requirements = extract_all_pump_requirements(tender_analysis)
+        equipment_results = []
+        for item in tender_analysis.get("equipment", []):
+            extracted = extract_all_pump_requirements({"pumps": [{
+                "pump_id": item.get("equipment_id"),
+                "source_references": item.get("source_references", []),
+            }]})["pump_requirements"]
+            equipment_results.append({
+                **item,
+                "requirements": extracted[0]["requirements"] if extracted else [],
+                "needs_review": item.get("needs_review", False) or any(req.get("review_status") != "verified" for req in (extracted[0]["requirements"] if extracted else [])),
+            })
 
         response = {
             "analysis_id": analysis_id,
             "status": (
+                "completed_with_errors" if tender_analysis.get("failed_documents", 0) else
+                "completed_with_warnings" if any(item.get("status") != "completed" for item in tender_analysis.get("document_status", [])) else
                 "completed"
-                if tender_analysis.get("failed_documents", 0) == 0
-                else "completed_with_errors"
             ),
             "summary": {
                 "total_documents": tender_analysis.get("total_documents", 0),
                 "processed_documents": tender_analysis.get("processed_documents", 0),
                 "failed_documents": tender_analysis.get("failed_documents", 0),
+                "documents_with_warnings": sum(1 for item in tender_analysis.get("document_status", []) if item.get("status") != "completed"),
                 "unique_pump_ids": tender_analysis.get("unique_pump_ids", 0),
+                "total_equipment": len(tender_analysis.get("equipment", [])),
                 "total_pumps": technical_requirements.get("total_pumps", 0),
-                "total_requirements": technical_requirements.get(
-                    "total_requirements", 0
-                ),
+                "total_requirements": sum(len(item.get("requirements", [])) for item in equipment_results),
                 "pumps_needing_review": technical_requirements.get(
                     "pumps_needing_review", 0
                 ),
@@ -613,6 +639,7 @@ async def analyze_tender(files: list[UploadFile] = File(...), user: dict = Depen
                 "failed": tender_analysis.get("errors", []),
             },
             "pumps": technical_requirements.get("pump_requirements", []),
+            "equipment": equipment_results,
             "non_technical_requirements": extract_non_technical_requirements(str(tender_folder), tender_analysis.get("processed_extractions", {})),
         }
 

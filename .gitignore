@@ -5,10 +5,11 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# Environment variables
+# Environment variables and credentials
 .env
 .env.*
 !.env.example
+backend/storage/
 
 # Frontend
 node_modules/
@@ -19,12 +20,13 @@ dist/
 *.sqlite
 *.sqlite3
 
-# Generated files
+# Generated files and retained tender uploads
 output/
 uploads/
+demo-output/
+.demo-work/
 *.log
-
-# Sample and private tender documents
+backend/annex_f_page.png
 sample_documents/
 
 # IDE

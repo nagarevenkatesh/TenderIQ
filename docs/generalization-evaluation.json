@@ -1,0 +1,113 @@
+{
+  "generated_at_utc": "2026-12-10T05:41:37.008989+00:00",
+  "dataset": "small synthetic evaluation fixture (not an independent tender pack)",
+  "equipment_detection": {
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "tp": 11,
+    "fp": 0,
+    "fn": 0
+  },
+  "pump_false_positive_check": {
+    "no_pump_pack_detected": true
+  },
+  "technical_requirement_detection": {
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "tp": 9,
+    "fp": 0,
+    "fn": 0
+  },
+  "criticality_classification": {
+    "accuracy": 1.0,
+    "cases": [
+      {
+        "text": "Bidder shall submit EMD; failure causes rejection.",
+        "expected": "critical",
+        "predicted": "critical"
+      },
+      {
+        "text": "Supplier shall meet guaranteed performance at rated duty point.",
+        "expected": "high",
+        "predicted": "high"
+      },
+      {
+        "text": "Contractor shall provide delivery within eight weeks.",
+        "expected": "medium",
+        "predicted": "medium"
+      },
+      {
+        "text": "The document describes the general procurement background.",
+        "expected": "low",
+        "predicted": "low"
+      },
+      {
+        "text": "The contractor shall not use restricted material.",
+        "expected": "low",
+        "predicted": "low"
+      },
+      {
+        "text": "If applicable, the bidder shall submit a local permit.",
+        "expected": "low",
+        "predicted": "low"
+      }
+    ]
+  },
+  "obligation_classification": {
+    "accuracy": 1.0,
+    "cases": [
+      {
+        "text": "Bidder shall submit EMD; failure causes rejection.",
+        "expected": "mandatory",
+        "predicted": "mandatory"
+      },
+      {
+        "text": "Supplier shall meet guaranteed performance at rated duty point.",
+        "expected": "mandatory",
+        "predicted": "mandatory"
+      },
+      {
+        "text": "Contractor shall provide delivery within eight weeks.",
+        "expected": "mandatory",
+        "predicted": "mandatory"
+      },
+      {
+        "text": "The document describes the general procurement background.",
+        "expected": "informational",
+        "predicted": "informational"
+      },
+      {
+        "text": "The contractor shall not use restricted material.",
+        "expected": "prohibited",
+        "predicted": "prohibited"
+      },
+      {
+        "text": "If applicable, the bidder shall submit a local permit.",
+        "expected": "conditional",
+        "predicted": "conditional"
+      }
+    ]
+  },
+  "ocr_success_rate": {
+    "status": "not_measured",
+    "reason": "pytesseract is not installed: No module named 'pytesseract'"
+  },
+  "commercial_requirement_extraction_accuracy": "not measured by this unit evaluation",
+  "source_traceability_accuracy": "not measured by this unit evaluation",
+  "coverage": [
+    "unfamiliar tag shapes",
+    "pump, motor, valve, compressor, blower, fan, filter, tank, instrumentation and other",
+    "unidentified pump unit test",
+    "no-pump pack",
+    "flow/head/power/voltage/frequency/material/dimension/standard/testing patterns",
+    "mandatory, prohibited and conditional clauses",
+    "rotated synthetic OCR when runtime dependencies are available"
+  ],
+  "known_limits": [
+    "Small synthetic cases do not estimate performance on real procurement documents.",
+    "Tables, multi-corrigendum precedence, scanned PDF extraction, and Excel provenance require integration validation with dependencies installed.",
+    "Rule-based confidence scores are heuristic evidence weights, not probabilities."
+  ]
+}

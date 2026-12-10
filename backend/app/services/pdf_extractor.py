@@ -3,8 +3,7 @@ from io import BytesIO
 import re
 
 import pymupdf
-
-TESSERACT_PATH = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+from app.services.ocr_service import configure_tesseract, preprocess_image
 
 
 def text_quality_score(text: str) -> int:
@@ -15,7 +14,7 @@ def text_quality_score(text: str) -> int:
 
 def _ocr_page(page, pytesseract, image_module):
     pix = page.get_pixmap(dpi=300, colorspace=pymupdf.csRGB, alpha=False)
-    image = image_module.open(BytesIO(pix.tobytes("png"))).convert("RGB")
+    image = preprocess_image(image_module.open(BytesIO(pix.tobytes("png"))))
     best = {"score": -1, "text": "", "rotation": 0, "data": None}
     for rotation in (0, 90, 180, 270):
         rotated = image.rotate(rotation, expand=True)
@@ -59,18 +58,15 @@ def extract_pdf_text(file_path: str) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f"PDF not found: {file_path}")
 
-    pytesseract = Image = None
-    ocr_init_error = None
-    try:
-        import pytesseract as pytesseract_module
-        from PIL import Image as PILImage
-        if not TESSERACT_PATH.is_file():
-            raise FileNotFoundError(f"Tesseract not found: {TESSERACT_PATH}")
-        pytesseract = pytesseract_module
-        Image = PILImage
-        pytesseract.pytesseract.tesseract_cmd = str(TESSERACT_PATH)
-    except Exception as exc:
-        ocr_init_error = f"{type(exc).__name__}: {exc}"
+    ocr_engine = configure_tesseract()
+    pytesseract_module = None
+    PILImage = None
+    if ocr_engine["available"]:
+        try:
+            import pytesseract as pytesseract_module
+            from PIL import Image as PILImage
+        except ImportError as exc:
+            ocr_engine = {"available": False, "error": f"OCR Python dependency is unavailable: {exc}"}
 
     pages = []
     with pymupdf.open(str(path)) as document:
@@ -79,11 +75,11 @@ def extract_pdf_text(file_path: str) -> dict:
             scanned = len(re.sub(r"\s+", "", native)) < 30
             text, method, used, rotation, error, ocr_lines = native, "pymupdf", False, 0, None, []
             if scanned:
-                if pytesseract is None:
-                    method, error = "ocr_unavailable", ocr_init_error
+                if pytesseract_module is None:
+                    method, error = "ocr_unavailable", ocr_engine["error"]
                 else:
                     try:
-                        text, rotation, ocr_lines = _ocr_page(page, pytesseract, Image)
+                        text, rotation, ocr_lines = _ocr_page(page, pytesseract_module, PILImage)
                         if text:
                             method, used = "tesseract_ocr", True
                         else:
@@ -95,6 +91,7 @@ def extract_pdf_text(file_path: str) -> dict:
                 "text": text,
                 "is_scanned": scanned,
                 "ocr_used": used,
+                "ocr_attempted": scanned,
                 "ocr_rotation": rotation,
                 "extraction_method": method,
                 "ocr_error": error,
@@ -103,10 +100,17 @@ def extract_pdf_text(file_path: str) -> dict:
 
     ocr_pages = sum(p["ocr_used"] for p in pages)
     failed = sum(p["extraction_method"] in {"ocr_failed", "ocr_unavailable", "ocr_no_text"} for p in pages if p["is_scanned"])
+    attempted = sum(page["ocr_attempted"] for page in pages)
+    succeeded = sum(page["ocr_used"] for page in pages)
     return {
         "filename": path.name,
         "total_pages": len(pages),
         "ocr_pages_processed": ocr_pages,
         "ocr_pages_failed": failed,
+        "ocr_attempted": attempted > 0,
+        "ocr_status": "not_needed" if not attempted else "success" if failed == 0 else "partial_failure" if succeeded else "failed",
+        "ocr_error": next((page["ocr_error"] for page in pages if page["ocr_error"]), None),
+        "ocr_quality": {"pages_requiring_review": [page["page_number"] for page in pages if page["is_scanned"] and (not page["text"] or len(page["text"].strip()) < 30)]},
+        "processing_status": "completed_with_warnings" if failed else "completed",
         "pages": pages,
     }

@@ -1,41 +1,32 @@
 import re
+import string
 from pathlib import Path
 from collections import defaultdict
 
 from app.services.document_processor import process_document
-from app.services.pump_extractor import identify_pumps
+from app.services.pump_extractor import discover_equipment, identify_pumps
 
 
 SUPPORTED_EXTENSIONS = {".pdf", ".xlsx", ".png", ".jpg", ".jpeg"}
 
-PUMP_ID_REGEX = re.compile(
-    r"\b(?:RWP|CWP|BWP|DP|SDP|FFP)[-\s]?\d{3}\b",
-    re.IGNORECASE,
-)
+PUMP_ID_REGEX = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z]{1,8}[-/][A-Z0-9]{1,8}(?:[-/][A-Z0-9]{1,8})?|[A-Z]{1,6}\d{1,5}|\d{1,4}-[A-Z]{1,5}-\d{1,5})(?![A-Za-z0-9])", re.IGNORECASE)
 DATA_SHEET_HEADING_REGEX = re.compile(
     r"\bDATA\s*SHEET\s*(?:NO\.?\s*)?(DS[-\s]?\d{2})\b",
     re.IGNORECASE,
 )
 DS_CODE_REGEX = re.compile(r"\bDS[-\s]?(\d{2})\b", re.IGNORECASE)
-PUMP_CANONICAL_REGEX = re.compile(
-    r"\b(RWP|CWP|BWP|DP|SDP|FFP)[-\s]?(\d{3})\b",
-    re.IGNORECASE,
-)
 ROW_NUMBER_REGEX = re.compile(r"^\s*(\d{1,2})\s*$")
 
 
 def canonical_pump_id(value: str) -> str:
-    match = PUMP_CANONICAL_REGEX.search(value or "")
-    if not match:
-        return (value or "").upper().replace(" ", "-")
-    return f"{match.group(1).upper()}-{match.group(2)}"
+    return (value or "").strip().upper().replace("/", "-").replace(" ", "-")
 
 
 def get_source_role(filename: str) -> str:
     name = filename.lower()
     if "corrigendum" in name or "addendum" in name or "amendment" in name:
         return "amendment"
-    if "annex f" in name:
+    if any(term in name for term in ("reference only", "as-built", "as built", "existing asset register")):
         return "reference_only"
     return "tender_source"
 
@@ -52,6 +43,7 @@ def extract_source_lines(result: dict) -> list:
                     lines.append({
                         "text": line.strip(),
                         "location": {"page_number": page["page_number"]},
+                        "ocr_used": bool(page.get("ocr_used")),
                     })
 
     elif "sheets" in extraction:
@@ -65,6 +57,7 @@ def extract_source_lines(result: dict) -> list:
                             "sheet_name": sheet["sheet_name"],
                             "row_number": row["row_number"],
                         },
+                        "ocr_used": False,
                     })
 
     elif "extracted_text" in extraction:
@@ -75,6 +68,7 @@ def extract_source_lines(result: dict) -> list:
                 lines.append({
                     "text": line.strip(),
                     "location": {"image_line_number": line_number},
+                    "ocr_used": True,
                 })
 
     return lines
@@ -117,6 +111,7 @@ def make_reference(
         "filename": filename,
         "source_role": source_role,
         "location": source_line["location"],
+        "ocr_used": bool(source_line.get("ocr_used")),
         "source_text": source_line["text"],
         "context": [
             {"text": item["text"], "location": item["location"]}
@@ -157,8 +152,8 @@ def find_data_sheet_sections(source_lines: list) -> list:
         section_text = "\n".join(item["text"] for item in section_lines)
 
         pump_ids = sorted({
-            canonical_pump_id(match.group(0))
-            for match in PUMP_ID_REGEX.finditer(section_text)
+            canonical_pump_id(item["pump_id"])
+            for item in identify_pumps(section_text) if item.get("pump_id")
         })
 
         # The heading line is used as the source location for this section.
@@ -205,7 +200,7 @@ def get_amendment_row_context(
     context_text = "\n".join(item["text"] for item in selected)
 
     # Require the row itself to explicitly identify the current pump family/tag.
-    has_pump_reference = bool(PUMP_ID_REGEX.search(context_text))
+    has_pump_reference = any(item.get("pump_id") for item in identify_pumps(context_text))
     return selected, has_pump_reference
 
 
@@ -238,6 +233,20 @@ def add_reference(pump_records: dict, pump_id: str, reference: dict) -> None:
         record["source_references"].append(reference)
 
 
+def _description_tokens(value: str) -> set[str]:
+    ignored = {"pump", "motor", "valve", "compressor", "blower", "fan", "filter", "tank", "pipe", "instrument", "equipment", "unit", "the", "and", "for", "with", "qty", "quantity", "standby"}
+    words = re.findall(r"[a-z]{3,}", (value or "").lower())
+    return {word for word in words if word not in ignored}
+
+
+def _descriptions_conflict(first: str, second: str) -> bool:
+    first_tokens, second_tokens = _description_tokens(first), _description_tokens(second)
+    if not first_tokens or not second_tokens:
+        return False
+    overlap = len(first_tokens & second_tokens) / len(first_tokens | second_tokens)
+    return overlap < 0.25
+
+
 def analyze_tender_folder(folder_path: str) -> dict:
     folder = Path(folder_path)
     if not folder.exists() or not folder.is_dir():
@@ -246,8 +255,10 @@ def analyze_tender_folder(folder_path: str) -> dict:
     pump_records = defaultdict(
         lambda: {"pump_id": None, "source_references": []}
     )
+    equipment_records = {}
     processed_documents = []
     failed_documents = []
+    processed_extractions = {}
 
     files = sorted(
         path for path in folder.iterdir()
@@ -257,9 +268,60 @@ def analyze_tender_folder(folder_path: str) -> dict:
     for file_path in files:
         try:
             result = process_document(str(file_path))
+            if result.get("processing_status") == "failed":
+                failed_documents.append({
+                    "filename": file_path.name,
+                    "status": "failed",
+                    "error": result.get("error", "Document extraction failed"),
+                    "ocr_attempted": file_path.suffix.lower() in {".pdf", ".png", ".jpg", ".jpeg"},
+                    "ocr_status": "failed" if file_path.suffix.lower() in {".png", ".jpg", ".jpeg"} else "unknown",
+                })
+                continue
+            processed_extractions[file_path.name] = result.get("extraction_result", {})
             source_lines = extract_source_lines(result)
             source_role = get_source_role(file_path.name)
             source_text = "\n".join(item["text"] for item in source_lines)
+            for item in discover_equipment(source_text):
+                line_index = item["source_line"] - 1
+                if not 0 <= line_index < len(source_lines):
+                    continue
+                source_line = source_lines[line_index]
+                location = source_line["location"]
+                if "page_number" in location:
+                    context_lines = [item for item in source_lines if item["location"].get("page_number") == location["page_number"]]
+                elif "sheet_name" in location:
+                    context_lines = [item for item in source_lines if item["location"].get("sheet_name") == location["sheet_name"] and abs(item["location"].get("row_number", 0) - location.get("row_number", 0)) <= 2]
+                else:
+                    context_lines = [source_line]
+                equipment_key = (
+                    f"{item['equipment_type']}:{item['equipment_id']}"
+                    if item.get("equipment_id")
+                    else f"{file_path.name}:{item['equipment_type']}:line:{item['source_line']}"
+                )
+                identity_conflict = False
+                if equipment_key in equipment_records and _descriptions_conflict(equipment_records[equipment_key].get("description", ""), item.get("description", "")):
+                    equipment_key = f"{equipment_key}:{file_path.name}:line:{item['source_line']}"
+                    identity_conflict = True
+                record = equipment_records.setdefault(equipment_key, {
+                    **item,
+                    "identity_conflict": identity_conflict,
+                    "needs_review": item.get("needs_review", False) or identity_conflict,
+                    "source_references": [],
+                })
+                reference = {
+                    "filename": file_path.name,
+                    "source_role": source_role,
+                    "location": source_line["location"],
+                    "source_text": source_line["text"],
+                    "ocr_used": bool(source_line.get("ocr_used")),
+                    "context": [{"text": context_item["text"], "location": context_item["location"]} for context_item in context_lines],
+                    "context_scope": "complete_page" if "page_number" in location else "nearby_excel_rows" if "sheet_name" in location else "single_source_line",
+                    "context_complete": "page_number" in location,
+                    "confidence_score": item["confidence_score"],
+                    "matched_by": item["matched_by"],
+                }
+                if reference not in record["source_references"]:
+                    record["source_references"].append(reference)
 
             # First, create authoritative references from actual DS sections.
             # Pump tags are read from each section itself, not inferred from
@@ -336,10 +398,16 @@ def analyze_tender_folder(folder_path: str) -> dict:
             processed_documents.append({
                 "filename": file_path.name,
                 "file_type": file_path.suffix.lower(),
-                "status": "completed",
+                "status": result.get("processing_status", "completed"),
                 "extracted_lines": len(source_lines),
                 "pump_matches": len(matches),
                 "data_sheet_sections": len(data_sheet_sections),
+                "ocr_attempted": processed_extractions[file_path.name].get("ocr_attempted", False),
+                "ocr_status": processed_extractions[file_path.name].get("ocr_status", "not_needed"),
+                "ocr_pages_processed": processed_extractions[file_path.name].get("ocr_pages_processed", 0),
+                "ocr_pages_failed": processed_extractions[file_path.name].get("ocr_pages_failed", 0),
+                "ocr_error": processed_extractions[file_path.name].get("ocr_error"),
+                "pages_requiring_review": processed_extractions[file_path.name].get("ocr_quality", {}).get("pages_requiring_review", []),
             })
 
         except Exception as error:
@@ -352,12 +420,21 @@ def analyze_tender_folder(folder_path: str) -> dict:
         pump_records.values(), key=lambda item: item["pump_id"]
     )
 
+    known_equipment_ids = {record.get("equipment_id") for record in equipment_records.values() if record.get("equipment_id")}
+    for record in equipment_records.values():
+        record["related_equipment"] = [
+            relation for relation in record.get("related_equipment", [])
+            if relation.get("equipment_id") in known_equipment_ids and relation.get("equipment_id") != record.get("equipment_id")
+        ]
+
     return {
         "total_documents": len(files),
         "processed_documents": len(processed_documents),
         "failed_documents": len(failed_documents),
         "unique_pump_ids": len(pumps),
         "pumps": pumps,
+        "equipment": list(equipment_records.values()),
         "document_status": processed_documents,
+        "processed_extractions": processed_extractions,
         "errors": failed_documents,
     }

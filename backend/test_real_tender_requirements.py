@@ -1,72 +1,19 @@
-
-from app.services.tender_analyzer import analyze_tender_folder
-from app.services.technical_requirement_extractor import (
-    extract_all_pump_requirements
-)
-
-TENDER_FOLDER = (
-    r"C:\Users\hp\Downloads\analyzer-tensor-tender-challenge-pack"
-    r"\tender_01"
-)
+"""Manual analysis and requirement smoke check for an authorized folder."""
+import os
 
 
 def main():
-
-    print("\nPROCESSING TENDER DOCUMENTS")
-    print("=" * 50)
-
-    tender_analysis = analyze_tender_folder(TENDER_FOLDER)
-
-    print("Documents processed:", tender_analysis["processed_documents"])
-    print("Failed documents:", tender_analysis["failed_documents"])
-    print("Unique pump IDs:", tender_analysis["unique_pump_ids"])
-
-    print("\nEXTRACTING TECHNICAL REQUIREMENTS")
-    print("=" * 50)
-
-    result = extract_all_pump_requirements(tender_analysis)
-
-    print("Total pumps:", result["total_pumps"])
-    print("Total requirements:", result["total_requirements"]),
-    print("Pumps needing review:", result["pumps_needing_review"])
-
-    for pump in result["pump_requirements"]:
-
-        print("\nPump ID:", pump["pump_id"])
-        print("Requirement count:", pump["requirement_count"])
-
-        if not pump["requirements"]:
-            print("No technical requirements detected.")
-            continue
-
-        for item in pump["requirements"]:
-
-            print(
-                "Requirement:",
-                item["requirement"]
-            )
-
-            print(
-                "Value:",
-                item["value"]
-            )
-
-            print(
-                "Source:",
-                item["source"]["filename"]
-            )
-
-            print(
-                "Location:",
-                item["source"]["location"]
-            )
-
-            print(
-                "Review status:",
-                item["review_status"]
-            )
-
-            print("-" * 30)
+    from app.services.tender_analyzer import analyze_tender_folder
+    from app.services.technical_requirement_extractor import extract_all_pump_requirements
+    folder = os.environ.get("TENDERIQ_DOCUMENTS_DIR")
+    if not folder:
+        raise SystemExit("Set TENDERIQ_DOCUMENTS_DIR to an authorized tender folder.")
+    analysis = analyze_tender_folder(folder)
+    result = extract_all_pump_requirements(analysis)
+    print("Documents:", analysis["processed_documents"], "failed:", analysis["failed_documents"])
+    print("Pumps:", result["total_pumps"], "requirements:", result["total_requirements"])
+    for item in result["pump_requirements"]:
+        print(item["pump_id"] or "Unidentified", item["requirements"])
 
 
 if __name__ == "__main__":

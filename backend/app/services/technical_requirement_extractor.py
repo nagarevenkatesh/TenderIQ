@@ -1,4 +1,6 @@
 import re
+from datetime import datetime
+from app.services.pump_extractor import identify_pumps
 
 
 NUMBER = r"-?\d+(?:\.\d+)?"
@@ -77,6 +79,42 @@ PATTERNS = {
         rf"\btemperature\s*[:：=\-]?\s*({NUMBER})\s*(°c|deg\s*c|celsius)\b",
         re.I,
     ),
+    "voltage": re.compile(
+        rf"\b(?:rated\s+|supply\s+)?voltage(?:\s*\(\s*(v|kv)\s*\))?\s*[:：=\-]?\s*({NUMBER}(?:\s*(?:to|[-–—])\s*{NUMBER})?)\s*(v|kv)\b",
+        re.I,
+    ),
+    "frequency": re.compile(
+        rf"\b(?:supply\s+)?frequency(?:\s*\(\s*(hz)\s*\))?\s*[:：=\-]?\s*({NUMBER}(?:\s*(?:to|[-–—])\s*{NUMBER})?)\s*(hz)\b",
+        re.I,
+    ),
+    "material_of_construction": re.compile(
+        r"\b(?:material\s+of\s+construction|construction\s+material|MOC)\s*[:：=\-]?\s*([^\n;,.]{2,80})",
+        re.I,
+    ),
+    "dimensions": re.compile(
+        r"\b(?:overall\s+)?dimensions?\s*[:：=\-]?\s*([0-9.]+\s*(?:x|×|by)\s*[0-9.]+(?:\s*(?:x|×|by)\s*[0-9.]+)?)\s*(mm|cm|m|inch(?:es)?|in)?\b",
+        re.I,
+    ),
+    "capacity": re.compile(
+        rf"\b(?:tank|vessel|storage|volume)\s+capacity\s*[:：=\-]?\s*({NUMBER})\s*(litres?|liters?|m3|m³|l|gallons?)\b",
+        re.I,
+    ),
+    "standard": re.compile(
+        r"\b(?:IS|ISO|IEC|EN|ASTM|API|AWWA)\s*[- ]?\s*\d{2,6}(?:[-/:][A-Z0-9.]+)*\b",
+        re.I,
+    ),
+    "testing_requirement": re.compile(
+        r"\b(?:hydrostatic|hydraulic|performance|routine|acceptance|witness|factory)\s+(?:performance\s+)?tests?(?:\s+(?:shall|must|will)\s+be\s+(?:conducted|performed|required))?[^\n;.]*",
+        re.I,
+    ),
+    "performance_requirement": re.compile(
+        r"\b(?:performance\s+(?:requirement|guarantee|criteria)|guaranteed\s+performance)\b[^\n;.]*",
+        re.I,
+    ),
+    "operating_conditions": re.compile(
+        r"\boperating\s+(?:conditions?|environment|temperature|pressure)\b[^\n;.]*",
+        re.I,
+    ),
     "pump_efficiency": re.compile(
         rf"\b(?:(?:minimum|min\.?|overall)\s+)?pump\s+efficiency\s*"
         rf"(?:at\s+(?:the\s+)?rated\s+duty(?:\s+point)?)?\s*"
@@ -106,7 +144,6 @@ PATTERNS = {
     "protection_class": re.compile(r"\b(IP\s*\d{2})\b", re.I),
 }
 
-PUMP_ID_PATTERN = re.compile(r"\b(?:RWP|CWP|BWP|DP|SDP|FFP)[-\s]?\d{3}\b", re.I)
 
 
 def get_location_text(location: dict) -> str:
@@ -150,6 +187,19 @@ def convert_match_value(requirement_name: str, match: re.Match) -> dict:
             "maximum": float(groups[1]),
             "unit": groups[2],
         }
+
+    if requirement_name in {"voltage", "frequency"}:
+        unit_before, raw_value, unit_after = groups
+        return {"value": raw_value.strip(), "unit": unit_after or unit_before}
+
+    if requirement_name == "dimensions":
+        return {"value": groups[0].strip(), "unit": groups[1]}
+
+    if requirement_name in {"material_of_construction", "standard", "testing_requirement", "performance_requirement", "operating_conditions"}:
+        return {"value": match.group(0).strip(), "unit": None}
+
+    if requirement_name == "capacity":
+        return {"value": float(groups[0]), "unit": groups[1]}
 
     if requirement_name == "turndown_ratio":
         return {
@@ -238,26 +288,7 @@ def find_requirement_candidates(evidence_text: str) -> dict:
 
 
 def extract_pump_ids(text: str) -> list:
-    text = text or ""
-    pump_ids = set()
-    range_pattern = re.compile(
-        r"\b(RWP|CWP|BWP|DP|SDP|FFP)[-\s]?(\d{3})\s*"
-        r"(?:to|through|[-–—])\s*"
-        r"(?:(RWP|CWP|BWP|DP|SDP|FFP)[-\s]?)?(\d{3})\b",
-        re.I,
-    )
-    for match in range_pattern.finditer(text):
-        prefix = match.group(1).upper()
-        start, end = int(match.group(2)), int(match.group(4))
-        end_prefix = match.group(3)
-        if end_prefix and end_prefix.upper() != prefix:
-            continue
-        if start <= end and end - start <= 100:
-            for number in range(start, end + 1):
-                pump_ids.add(f"{prefix}-{number:03d}")
-    for match in PUMP_ID_PATTERN.finditer(text):
-        pump_ids.add(match.group(0).upper().replace(" ", "-"))
-    return sorted(pump_ids)
+    return sorted({item["pump_id"] for item in identify_pumps(text) if item.get("pump_id")})
 
 
 def extract_requirements_from_reference(reference: dict) -> list:
@@ -274,6 +305,21 @@ def extract_requirements_from_reference(reference: dict) -> list:
         return requirements
 
     candidates = find_requirement_candidates(evidence_text)
+    has_location = bool(reference.get("location"))
+    complete_context = bool(reference.get("context_complete")) or reference.get("context_scope") in {"complete_page", "data_sheet_section", "complete_image_ocr"}
+    ocr_used = bool(reference.get("ocr_used"))
+    evidence_score = 0.35 + 0.2 * bool(evidence_text.strip()) + 0.15 * has_location + 0.1 * complete_context - 0.15 * ocr_used
+    evidence_score = round(max(0.0, min(1.0, evidence_score)), 2)
+    explicit_change = bool(re.search(r"\b(amend(?:ed|ment)?|replace[sd]?|read as|in lieu|revis(?:e|ed|ion)|supersed\w*|delet\w*|omit\w*|insert\w*|cancel\w*|substitut\w*|add(?:ed|ition)?|new requirement)\b", evidence_text, re.I))
+    change_type = (
+        "unchanged" if re.search(r"\b(remain|remains|otherwise) unchanged\b", evidence_text, re.I)
+        else "deleted" if re.search(r"\b(delet\w*|omit\w*|withdraw\w*|cancel\w*)\b", evidence_text, re.I)
+        else "added" if re.search(r"\b(add(?:ed|ition)?|new requirement)\b", evidence_text, re.I)
+        else "superseded" if re.search(r"\b(supersed\w*|replace[sd]?|in lieu|read as)\b", evidence_text, re.I)
+        else "amended" if explicit_change
+        else "conflicting" if source_role == "amendment"
+        else "original"
+    )
     for name, matches in candidates.items():
         if source_role == "amendment":
             selected = matches[-1]
@@ -281,16 +327,23 @@ def extract_requirements_from_reference(reference: dict) -> list:
                 "requirement": name,
                 "value": selected["value"],
                 "evidence_text": selected["evidence_text"],
+                "original_text": selected["evidence_text"],
                 "source": {
                     "filename": reference.get("filename"),
                     "source_role": source_role,
                     "location": reference.get("location"),
                     "location_description": get_location_text(reference.get("location", {})),
                 },
-                "is_amended": True,
+                "is_amended": explicit_change and change_type not in {"unchanged", "deleted", "conflicting"},
+                "change_type": change_type,
                 "superseded_values": [item["value"] for item in matches[:-1]],
                 "review_status": "needs_verification",
-                "confidence": "medium",
+                "validation_status": "unverified",
+                "confidence": "medium" if explicit_change else "low",
+                "confidence_score": round(max(0.0, evidence_score - (0.1 if not explicit_change else 0.0)), 2),
+                "confidence_method": "evidence_presence_score_not_probability",
+                "extraction_method": "ocr_rule_based_text_pattern" if ocr_used else "rule_based_text_pattern",
+                "needs_review": True,
             })
         else:
             for item in matches:
@@ -298,6 +351,7 @@ def extract_requirements_from_reference(reference: dict) -> list:
                     "requirement": name,
                     "value": item["value"],
                     "evidence_text": item["evidence_text"],
+                    "original_text": item["evidence_text"],
                     "source": {
                         "filename": reference.get("filename"),
                         "source_role": source_role,
@@ -305,10 +359,16 @@ def extract_requirements_from_reference(reference: dict) -> list:
                         "location_description": get_location_text(reference.get("location", {})),
                     },
                     "is_amended": False,
+                    "change_type": "original",
                     "superseded_values": [],
                     # Extraction is not equivalent to independent verification.
                     "review_status": "unverified",
+                    "validation_status": "unverified",
                     "confidence": "low",
+                    "confidence_score": evidence_score,
+                    "confidence_method": "evidence_presence_score_not_probability",
+                    "extraction_method": "ocr_rule_based_text_pattern" if ocr_used else "rule_based_text_pattern",
+                    "needs_review": True,
                 })
     return requirements
 
@@ -326,18 +386,51 @@ def apply_amendment_precedence(requirements: list) -> list:
     if not amended_by_name:
         return requirements
 
+    for items in amended_by_name.values():
+        if len(items) < 2:
+            continue
+        parsed_dates = {}
+        parsed_sequences = {}
+        for item in items:
+            filename = str(item.get("source", {}).get("filename", ""))
+            date_match = re.search(r"(\d{4}[-_]\d{2}[-_]\d{2}|\d{2}[._-]\d{2}[._-]\d{4})", filename)
+            sequence_match = re.search(r"\b(?:corrigendum|addendum|amendment)[ _-]*(\d+)\b", filename, re.I)
+            if date_match:
+                raw = date_match.group(1).replace("_", "-").replace(".", "-")
+                for date_format in ("%Y-%m-%d", "%d-%m-%Y"):
+                    try:
+                        parsed_dates[id(item)] = datetime.strptime(raw, date_format).date()
+                        break
+                    except ValueError:
+                        continue
+            if sequence_match:
+                parsed_sequences[id(item)] = int(sequence_match.group(1))
+        if len(parsed_dates) == len(items) and len(set(parsed_dates.values())) == len(items):
+            items.sort(key=lambda item: parsed_dates[id(item)])
+        elif len(parsed_sequences) == len(items) and len(set(parsed_sequences.values())) == len(items):
+            items.sort(key=lambda item: parsed_sequences[id(item)])
+        else:
+            for item in items:
+                item["is_amended"] = False
+                item["change_type"] = "conflicting"
+                item["review_status"] = "needs_verification"
+                item["needs_review"] = True
+
     result = []
     superseded_by_name = {}
     for item in requirements:
         name = item["requirement"]
-        if name in amended_by_name and not item.get("is_amended"):
+        if name in amended_by_name and any(amended.get("is_amended") for amended in amended_by_name[name]) and not item.get("is_amended"):
             superseded_by_name.setdefault(name, []).append(item["value"])
         else:
             result.append(item)
 
     for name, amended_items in amended_by_name.items():
-        latest = amended_items[-1]
-        old_values = superseded_by_name.get(name, [])
+        active_items = [item for item in amended_items if item.get("is_amended")]
+        if not active_items:
+            continue
+        latest = active_items[-1]
+        old_values = superseded_by_name.get(name, []) + [item["value"] for item in active_items[:-1]]
         latest["superseded_values"] = list(latest.get("superseded_values", [])) + old_values
 
     return result

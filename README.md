@@ -18,12 +18,14 @@ TenderIQ aims to make this process easier by automatically processing tender doc
 - **OCR Processing:** Extract text from scanned documents and images.
 - **Excel Processing:** Read tender specifications from Excel worksheets.
 - **Pump Identification:** Identify pump tags and related equipment requirements.
+- **Equipment Discovery:** Discover pumps and other equipment from descriptions, schedule context, specifications and unfamiliar identifiers; low-confidence items are flagged for review.
 - **Technical Requirement Extraction:** Extract specifications such as flow rate, head, motor power, speed, pressure, and efficiency.
 - **Non-Technical Requirement Extraction:** Identify eligibility criteria, EMD, submission deadlines, payment terms, delivery conditions, penalties, and documentation requirements.
 - **Source Traceability:** Maintain references to source documents, pages, worksheets, and rows wherever available.
 - **Tender Analysis:** Organize extracted information for easier review.
 - **Report Generation:** Generate PDF and Excel reports.
 - **Analysis History:** Save and retrieve previously processed tender analyses.
+- **Obligation and Criticality:** Keep mandatory, optional, conditional, prohibited, informational and unclear obligations separate from consequence-based criticality.
 
 ## Technology Stack
 
@@ -108,6 +110,8 @@ Install the following before running the application:
 - Node.js and npm
 - Git
 - Tesseract OCR
+
+On Render, the root `apt.txt` installs the Tesseract executable. The Python package is installed from `backend/requirements.txt`. Locally, Tesseract can be found on `PATH`, or configured with `TESSERACT_CMD` (or `TESSERACT_PATH`). Missing OCR dependencies and execution failures are returned as document warnings instead of being treated as successful OCR.
 
 ### 1. Clone the repository
 
@@ -196,6 +200,11 @@ http://localhost:5173
 6. Non-technical bidding conditions are categorized.
 7. Extracted information is presented through the web application.
 8. Users can review the results and generate reports.
+
+Equipment confidence scores are transparent heuristic evidence scores, not model probabilities or verified facts. All extracted values remain unverified until a reviewer checks the source. `TENDERIQ_CRITICALITY_RULES` can override criticality keyword groups with a JSON object containing `critical`, `high`, and `medium` arrays of regular expressions.
+
+For a synthetic mixed-format pack, demonstration steps, screenshot checklist, and timed script, see [docs/DEMO_WORKFLOW.md](docs/DEMO_WORKFLOW.md). Confidential-data handling and the human-run GitHub history cleanup procedure are in [docs/SECURITY.md](docs/SECURITY.md).
+The measured synthetic-only checks and unmeasured metrics are recorded in [docs/GENERALIZATION_EVALUATION.md](docs/GENERALIZATION_EVALUATION.md).
 
 ## Supported Document Formats
 
