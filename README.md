@@ -203,9 +203,6 @@ http://localhost:5173
 
 Equipment confidence scores are transparent heuristic evidence scores, not model probabilities or verified facts. All extracted values remain unverified until a reviewer checks the source. `TENDERIQ_CRITICALITY_RULES` can override criticality keyword groups with a JSON object containing `critical`, `high`, and `medium` arrays of regular expressions.
 
-For a synthetic mixed-format pack, demonstration steps, screenshot checklist, and timed script, see [docs/DEMO_WORKFLOW.md](docs/DEMO_WORKFLOW.md). Confidential-data handling and the human-run GitHub history cleanup procedure are in [docs/SECURITY.md](docs/SECURITY.md).
-The measured synthetic-only checks and unmeasured metrics are recorded in [docs/GENERALIZATION_EVALUATION.md](docs/GENERALIZATION_EVALUATION.md).
-
 ## Supported Document Formats
 
 | Format | Extension |
@@ -231,8 +228,3 @@ The measured synthetic-only checks and unmeasured metrics are recorded in [docs/
 
 **Developer:** Venkatesh Nagare
 
-**GitHub:** https://github.com/nagarevenkatesh/TenderIQ
-
----
-
-*Note: TenderIQ is intended to assist with tender document review. Extracted requirements should be verified against their original source documents before making bidding decisions.*
